@@ -1,0 +1,194 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Real-Time Emergency Call Transcriber Demo</title>
+    <style>
+        body {
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            background: linear-gradient(135deg, #ffe6e6 0%, #e6f3ff 100%);
+            color: #333;
+            margin: 0;
+            padding: 20px;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            min-height: 100vh;
+        }
+        .container {
+            max-width: 800px;
+            background: white;
+            padding: 30px;
+            border-radius: 10px;
+            box-shadow: 0 4px 8px rgba(0,0,0,0.1);
+            text-align: center;
+        }
+        .logo {
+            font-size: 3em;
+            margin-bottom: 20px;
+        }
+        h1 {
+            color: #d00;
+            margin-bottom: 30px;
+        }
+        button {
+            background: #007bff;
+            color: white;
+            border: none;
+            padding: 12px 24px;
+            margin: 10px;
+            border-radius: 5px;
+            cursor: pointer;
+            font-size: 16px;
+            transition: background 0.3s;
+        }
+        button:hover {
+            background: #0056b3;
+        }
+        #stop {
+            background: #dc3545;
+        }
+        #stop:hover {
+            background: #c82333;
+        }
+        h2 {
+            color: #333;
+            margin-top: 30px;
+        }
+        #transcription, #summary {
+            background: #f8f9fa;
+            padding: 15px;
+            border-radius: 5px;
+            margin-top: 10px;
+            min-height: 50px;
+            text-align: left;
+            border-left: 4px solid #007bff;
+        }
+        #transcription {
+            color: blue;
+        }
+        #summary {
+            border-left-color: #dc3545;
+            color: red;
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <div class="logo">🚑</div>
+        <h1>Real-Time Emergency Call Transcriber Demo</h1>
+        <button id="start">Start Recording</button>
+        <button id="stop">Stop Recording</button>
+        <h2>Transcription</h2>
+        <div id="transcription"></div>
+        <h2>Summary</h2>
+        <div id="summary"></div>
+    </div>
+
+    <script src="https://cdn.socket.io/4.7.2/socket.io.min.js"></script>
+    <script>
+        const startBtn = document.getElementById('start');
+        const stopBtn = document.getElementById('stop');
+        const transcriptionDiv = document.getElementById('transcription');
+        const summaryDiv = document.getElementById('summary');
+
+        const socket = io();
+        let audioContext;
+        let processor;
+        let stream;
+
+        socket.on('transcription', (data) => {
+            transcriptionDiv.innerHTML += data.text + ' ';
+        });
+
+        socket.on('connect', () => {
+            console.log('Connected to server');
+        });
+
+        socket.on('disconnect', () => {
+            console.log('Disconnected from server');
+        });
+
+        socket.on('error', (error) => {
+            console.error('Socket error:', error);
+        });
+
+        // AudioWorklet code
+        const audioWorkletCode = `
+            class AudioProcessor extends AudioWorkletProcessor {
+                process(inputs, outputs, parameters) {
+                    const input = inputs[0];
+                    if (input.length > 0) {
+                        const channelData = input[0];
+                        // Convert to 16-bit PCM
+                        const pcmData = new Int16Array(channelData.length);
+                        for (let i = 0; i < channelData.length; i++) {
+                            pcmData[i] = Math.max(-32768, Math.min(32767, channelData[i] * 32768));
+                        }
+                        // Send to main thread
+                        this.port.postMessage(pcmData.buffer);
+                    }
+                    return true;
+                }
+            }
+            registerProcessor('audio-processor', AudioProcessor);
+        `;
+
+        startBtn.onclick = async () => {
+            console.log('Start recording button clicked');
+            try {
+                console.log('Requesting microphone access...');
+                stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+                console.log('Microphone access granted');
+                audioContext = new AudioContext({ sampleRate: 16000 });
+                console.log('AudioContext created, state:', audioContext.state);
+                if (audioContext.state === 'suspended') {
+                    await audioContext.resume();
+                    console.log('AudioContext resumed, state:', audioContext.state);
+                }
+
+                // Load AudioWorklet
+                const blob = new Blob([audioWorkletCode], { type: 'application/javascript' });
+                const url = URL.createObjectURL(blob);
+                await audioContext.audioWorklet.addModule(url);
+                console.log('AudioWorklet loaded');
+
+                const source = audioContext.createMediaStreamSource(stream);
+                processor = new AudioWorkletNode(audioContext, 'audio-processor');
+
+                processor.port.onmessage = (event) => {
+                    console.log('Received audio data from worklet');
+                    const pcmData = event.data;
+                    console.log('Sending audio chunk via WebSocket');
+                    socket.emit('audio_chunk', pcmData);
+                };
+
+                source.connect(processor);
+                processor.connect(audioContext.destination);
+                console.log('Audio nodes connected');
+
+                console.log('Emitting start_recording');
+                socket.emit('start_recording');
+                transcriptionDiv.innerHTML = '';
+                summaryDiv.innerHTML = '';
+            } catch (err) {
+                console.error('Error accessing microphone:', err);
+            }
+        };
+
+        stopBtn.onclick = () => {
+            if (processor) {
+                processor.disconnect();
+            }
+            if (stream) {
+                stream.getTracks().forEach(track => track.stop());
+            }
+            if (audioContext) {
+                audioContext.close();
+            }
+            socket.emit('stop_recording');
+        };
+    </script>
+</body>
+</html>

@@ -1,0 +1,10 @@
+torch
+torchaudio
+transformers
+flask
+flask-socketio
+python-socketio
+faster-whisper
+eventlet
+soundfile
+sounddevice
